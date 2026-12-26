@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>Car Profit monkey test</title>
+<h1 id="total">Running…</h1><iframe id="phone" width="375" height="812"></iframe><ul id="list"></ul>
+<script type="module">
+// Taps and types at random in the practice database, then checks nothing broke.
+import { summary, totalSpent } from '../js/money.js';
+import { readBackup } from '../js/backup.js';
+const TAPS = Number(new URLSearchParams(location.search).get('taps')) || 3000;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let seed = Number(new URLSearchParams(location.search).get('seed')) || 1;
+const random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
+const pick = (list) => list[Math.floor(random() * list.length)];
+const problems = new Set();
+const say = (text) => { if (!problems.has(text)) { problems.add(text); const li = document.createElement('li'); li.textContent = 'FAIL: ' + text; list.append(li); } };
+const typed = ['', '0', '5000', '12,000', '٣٥٠٠', 'abc', '-4', '1.2.3', '99999999999', '45,99', '<b>x</b>', 'كامري', '2021 Toyota Camry', '😀', 'www.iaai.com/a', '(555) 555-0100', '07900000000', ' '];
+const dates = ['', '2026-01-01', '2025-12-31', '1999-01-01', '2099-01-01'];
+
+await new Promise((r) => { const q = indexedDB.deleteDatabase('car-profit-test'); q.onsuccess = q.onerror = q.onblocked = r; });
+phone.src = '../?test#/cars';
+await new Promise((r) => { phone.onload = r; });
+await wait(500);
+// Starts with a car at every step.
+await new Promise((r) => {
+  const q = indexedDB.open('car-profit-test');
+  q.onsuccess = () => {
+    const x = q.result.transaction('cars', 'readwrite');
+    ['watching', 'won', 'lost', 'fixing', 'forSale', 'sold', 'sold'].forEach((status, i) => x.objectStore('cars').put({
+      id: 'm' + i, name: '2022 Car ' + i, link: 'https://www.iaai.com/VehicleDetail/' + i, photo: '', status, created: Date.now() - i,
+      price: { low: 12000, high: 14000, repair: 3000 }, parts: [{ id: 'p' + i, key: 'door' }],
+      ...(['watching', 'lost'].includes(status) ? {} : { paid: 5000.1, bought: '2026-10-01', costs: [{ id: 'won-fees', type: 'fees', amount: 900.2 }, { id: 'part-p' + i, type: 'parts', amount: 77.7 }] }),
+      ...(status === 'sold' ? { sale: { price: 9000 * i - 40000, fees: 10.05, date: i === 5 ? '2025-11-11' : '2026-11-11' } } : {}),
+    }));
+    x.oncomplete = () => { q.result.close(); r(); };
+  };
+});
+phone.contentWindow.location.reload();
+await new Promise((r) => { phone.onload = r; });
+await wait(400);
+const w = phone.contentWindow, doc = w.document;
+w.addEventListener('error', (e) => say('crash: ' + e.message));
+w.addEventListener('unhandledrejection', (e) => say('crash: ' + (e.reason?.stack ?? e.reason)));
+w.console.error = (...a) => say('error: ' + a.map((x) => x?.stack ?? x).join(' '));
+w.HTMLAnchorElement.prototype.click = new Proxy(w.HTMLAnchorElement.prototype.click, { apply(f, a) { if (!a.target && !a.download && a.protocol === 'http:') f.call(a); } });
+w.navigator.canShare = () => false;
+w.navigator.clipboard.readText = async () => pick(['2025 FORD ESCAPE | IAA https://www.iaai.com/VehicleDetail/7~US', 'nothing', '']);
+
+const readAll = (store) => new Promise((r) => { const q = indexedDB.open('car-profit-test'); q.onsuccess = () => { const g = q.result.transaction(store).objectStore(store).getAll(); g.onsuccess = () => { q.result.close(); r(g.result); }; }; });
+const visited = new Set();
+const trail = ['#/cars'];
+let most = 0;
+for (let i = 0; i < TAPS; i++) {
+  const where = w.location.hash;
+  if (trail.at(-1) !== where) trail.push(where);
+  visited.add(where.split('/')[1]);
+  const box = doc.querySelector('dialog');
+  const inputs = [...doc.querySelectorAll('main input:not([type=file]), main textarea')];
+  if (!box && inputs.length && random() < 0.5) {
+    const el = pick(inputs);
+    el.value = el.type === 'date' ? pick(dates) : pick(typed);
+    el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('blur'));
+  } else if (!box && random() < 0.04) {
+    w.location.hash = trail[Math.max(0, trail.length - 2)]; // the phone's own back button
+  } else {
+    const buttons = [...doc.querySelectorAll(box ? 'dialog button' : 'button, main a, nav a')].filter((b) => b.offsetParent && b.target !== '_blank');
+    // Delete is tapped less often, so there is something left to test.
+    const b = pick(buttons.filter((x) => !x.classList.contains('danger') || random() < 0.08)) ?? pick(buttons);
+    b.click();
+    if (random() < 0.1) b.click(); // double tap
+  }
+  await wait(random() < 0.3 ? 0 : 12);
+  if (i % 20 === 0) {
+    await wait(40);
+    if (!doc.querySelector('main').children.length) say('empty screen at ' + w.location.hash);
+    if (doc.documentElement.scrollWidth > 375) say('too wide at ' + w.location.hash.split('/')[1]);
+    if (/NaN|undefined|null|\[object/.test(doc.body.innerText)) say('bad word on screen at ' + w.location.hash.split('/')[1] + ': ' + doc.body.innerText.match(/.*(NaN|undefined|null|\[object).*/)[0]);
+    const cars = await readAll('cars'), contacts = await readAll('contacts'), settings = await readAll('settings');
+    most = Math.max(most, cars.length);
+    if (!readBackup(JSON.stringify({ app: 'car-profit', version: 1, cars, contacts, settings }))) say('a backup made now could not be restored: ' + JSON.stringify(cars.filter((c) => !readBackup(JSON.stringify({ app: 'car-profit', version: 1, cars: [c], contacts: [] })))).slice(0, 600));
+    // Work the money out again, a different way, in whole cents.
+    const c100 = (n) => Math.round((n || 0) * 100);
+    let made = 0, inside = 0;
+    for (const car of cars) {
+      const spent = c100(car.paid) + (car.costs ?? []).reduce((s, x) => s + c100(x.amount), 0);
+      if (car.status === 'sold') made += c100(car.sale.price) - c100(car.sale.fees) - spent;
+      else if (['won', 'fixing', 'forSale'].includes(car.status)) inside += spent;
+      if (c100(totalSpent(car)) !== spent) say('total spent is wrong');
+    }
+    const sums = summary(cars);
+    if (Math.round(Object.values(sums.years).reduce((s, n) => s + n, 0) * 100) !== made) say('profit is wrong');
+    if (c100(sums.inCars) !== inside) say('money in cars is wrong');
+    total.textContent = `Running… ${i}`;
+  }
+}
+total.textContent = `${problems.size ? problems.size + ' problems FAILED' : 'All passed'}: ${TAPS} taps, up to ${most} cars, screens: ${[...visited].join(' ')}`;
+</script>

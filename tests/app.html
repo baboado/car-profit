@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>Car Profit walk-through</title>
+<h1 id="total">Running…</h1>
+<iframe id="phone" width="375" height="812"></iframe><ul id="list"></ul>
+<script type="module">
+// Uses the app the way he would, in a separate practice database (?test).
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let bad = 0, all = 0;
+function check(what, got, want = true) {
+  const ok = JSON.stringify(got) === JSON.stringify(want);
+  all++; if (!ok) bad++;
+  const li = document.createElement('li');
+  li.textContent = `${ok ? 'PASS' : 'FAIL'}: ${what}` + (ok ? '' : ` (got ${JSON.stringify(got)}, want ${JSON.stringify(want)})`);
+  list.append(li);
+}
+const doc = () => phone.contentDocument;
+const main = () => doc().getElementById('main');
+const text = () => main().innerText.replace(/[\u200e\u200f]/g, '');
+const all_ = (q) => [...doc().querySelectorAll(q)];
+const has = (word) => text().includes(word);
+async function until(what, ok) {
+  for (let i = 0; i < 100; i++) { try { if (ok()) return; } catch {} await wait(30); }
+  throw new Error('waited too long for: ' + what);
+}
+const button = (name) => all_('dialog button').concat(all_('header button, main button, main a, main label.btn')).find((b) => b.innerText.replace(/[\u200e\u200f]/g, '').trim() === name);
+async function tap(name) { await until('button ' + name, () => button(name)); button(name).click(); await wait(120); }
+async function type(label, value) {
+  const find = () => all_('main label.field').find((l) => l.innerText.trim().startsWith(label))?.querySelector('input') ?? all_('main input').find((i) => i.getAttribute('aria-label') === label);
+  await until('box ' + label, find);
+  const el = find();
+  el.value = value;
+  el.dispatchEvent(new Event('input'));
+  el.dispatchEvent(new Event('blur'));
+  await wait(40);
+}
+const load = async () => { phone.src = '../?test&r=' + Math.random() + '#/cars'; await new Promise((r) => { phone.onload = r; }); await until('the app', () => main().children.length); };
+const fits = (where) => check('nothing too wide: ' + where, doc().documentElement.scrollWidth <= 375);
+const page = async (hash) => { phone.contentWindow.location.hash = hash; await wait(200); };
+
+const oldLang = localStorage.getItem('lang');
+try {
+  await new Promise((r) => { const q = indexedDB.deleteDatabase('car-profit-test'); q.onsuccess = q.onerror = q.onblocked = r; });
+  localStorage.setItem('lang', 'en');
+  await load();
+  check('starts empty', has('No cars yet'));
+
+  await tap('+ Add car');
+  await tap('Done');
+  check('name is needed', has('Type the car name'));
+  await type('IAAI link', 'www.iaai.com/VehicleDetail/1');
+  await tap('Back');
+  check('asks before losing it', doc().querySelector('dialog p').innerText, 'The car is not saved. Leave?');
+  await tap('No');
+  await type('Car name', '2021 Toyota Camry');
+  const w = phone.contentWindow;
+  const canvas = doc().createElement('canvas'); canvas.width = 3000; canvas.height = 2000;
+  canvas.getContext('2d').fillRect(0, 0, 3000, 2000);
+  const picture = new w.DataTransfer();
+  picture.items.add(new w.File([await new Promise((r) => canvas.toBlob(r, 'image/png'))], 'a.png', { type: 'image/png' }));
+  const picker = doc().querySelector('input[type=file]');
+  picker.files = picture.files; picker.dispatchEvent(new Event('change'));
+  await until('the photo', () => doc().querySelector('.photo').naturalWidth);
+  check('photo is made smaller', doc().querySelector('.photo').naturalWidth, 1280);
+  await wait(200);
+  await load();
+  check('photo saved', !!doc().querySelector('.car img'));
+  check('saved without Done', has('2021 Toyota Camry'));
+  all_('.car')[0].click(); await wait(150);
+  const carId = phone.contentWindow.location.hash.split('/')[2];
+  check('IAAI link', button('Open IAAI').href, 'https://www.iaai.com/VehicleDetail/1');
+
+  await type('Lowest', '12000'); await type('Highest', '14,000'); await type('Repair', '3000');
+  await type('Auction fees', '٩٠٠'); await type('Selling fees', '500'); await type('Profit you want', '2000');
+  const bids = () => all_('.bid strong').map((b) => b.textContent);
+  check('bids without transport', bids(), ['$5,600', '$7,600']);
+  check('says what is missing', has('Not filled in: Transport'));
+  await type('Transport', '600');
+  check('bids', bids(), ['$5,000', '$7,000']);
+  await type('Repair', '8500');
+  check("don't buy", bids(), ["Don't buy", '$1,500']);
+  await type('Repair', 'abc');
+  check('not a number hides the bids', bids(), ['—', '—']);
+  await type('Repair', '3000');
+  fits('his price');
+
+  await tap('Parts'); await tap('Front bumper'.toLowerCase());
+  await type('Another part', 'left headlight'); await tap('Add');
+  check('two parts', all_('.part').length, 2);
+  button('door').click(); button('hood').click(); await wait(200);
+  check('two quick taps both count', all_('.part').length, 4);
+  await tap('✓ door'.slice(2)); await tap('Yes, delete'); await tap('hood'); await tap('Yes, delete');
+  check('tapping again removes a part', all_('.part').length, 2);
+  check('eBay link', all_('.part a')[0].href, 'https://www.ebay.com/sch/i.html?_nkw=2021+Toyota+Camry+front+bumper&_sop=15');
+  check('cannot mark bought before he owns the car', button('Bought') === undefined);
+  fits('parts');
+  await tap('Back');
+
+  await tap('I lost it');
+  check('lost', has('Lost'));
+  await tap('Go back one step');
+  check('prices are still there after lost', bids(), ['$5,000', '$7,000']);
+  await tap('I won it');
+  await tap('Done');
+  check('price paid is needed', has('Type the price paid'));
+  await type('Price paid', '7001');
+  check('warns above his highest bid', has('more than your highest bid'));
+  await type('Price paid', '5000');
+  check('no warning under it', has('more than your highest bid'), false);
+  check('won total', doc().querySelector('.total strong').textContent, '$6,500');
+  await tap('Done');
+  check('won', has('Won') && has('$6,500'));
+  await tap('Start fixing');
+
+  await tap('Parts (2)'); await tap('Bought'); await type('Amount', '120'); await tap('Done');
+  check('part shows its price', has('Bought $120') || has('Bought\n$120'));
+  await tap('Back');
+  await tap('+ Add cost'); await tap('Done');
+  check('amount is needed', has('Type the amount'));
+  await type('Amount', '400'); await tap('Done');
+  check('type is needed', has('Choose what it is for'));
+  await tap('Labor'); await tap('Done');
+  check('total 5000+900+600+120+400', doc().querySelector('.total strong').textContent, '$7,020');
+  check('do not sell below 7020 + 500', has('$7,520'));
+  check('repair guess and spent', has('$3,000') && has('$520'));
+  fits('costs');
+  await tap('Put it for sale');
+  check('for sale', has('For sale'));
+
+  await page('#/money');
+  check('money in cars', doc().querySelector('.huge').innerText, '$7,020');
+  await page('#/car/' + carId);
+  await tap('Sell it'); await tap('Done');
+  check('sale price is needed', has('Type the sale price'));
+  await type('Sale price', '13500');
+  check('profit while typing: 13500-500-7020', doc().querySelector('.profit strong').textContent, '$5,980');
+  await tap('Done');
+  check('profit', doc().querySelector('.profit strong').textContent, '$5,980');
+  check('guess next to real price', all_('.compare strong').map((s) => s.textContent), ['$12,000 – $14,000', '$13,500']);
+  fits('sold');
+  await page('#/money');
+  check('profit this year', doc().querySelector('.profit strong').textContent, '$5,980');
+  check('nothing left in cars', doc().querySelector('.huge').innerText, '$0');
+  fits('money');
+
+  await page('#/find');
+  check('rental link', button('Rental cars').href, 'https://www.iaai.com/Search?queryFilterValue=Rental%20Vehicles&queryFilterGroup=InventoryTypes');
+  check('his search words are there', doc().querySelector('textarea').value.includes('90,000'));
+  fits('find');
+  await page('#/new');
+  await type('IAAI link', 'https://www.iaai.com/VehicleDetail/1?x=2');
+  check('warns about the same car twice', has('You already have this car'));
+  await page('#/contacts');
+  check('contacts start empty', has('No contacts yet'));
+  await tap('+ Add contact'); await tap('Paint'); await type('Name', 'Test Painter'); await type('Phone', '555-0100');
+  check('asks for a country code', has('start with the country code'));
+  await type('Phone', '(555) 555-0100'); await tap('Done');
+  check('call and WhatsApp', [button('Call').href, button('WhatsApp').href], ['tel:5555550100', 'https://wa.me/15555550100']);
+  fits('contacts');
+
+  // Backup, then delete everything, then restore
+  await page('#/money');
+  let file;
+  const realUrl = phone.contentWindow.URL.createObjectURL;
+  phone.contentWindow.URL.createObjectURL = (f) => { file = f; return realUrl.call(phone.contentWindow.URL, new phone.contentWindow.Blob([])); };
+  phone.contentWindow.HTMLAnchorElement.prototype.click = function () {};
+  phone.contentWindow.navigator.canShare = () => false;
+  await tap('Backup');
+  await until('the backup', () => file);
+  const saved = await file.text();
+  check('backup has the car and the contact', [JSON.parse(saved).cars.length, JSON.parse(saved).contacts.length], [1, 1]);
+  await load();
+  all_('.car')[0].click(); await wait(150);
+  await tap('Delete'); await tap('No');
+  check('No keeps the car', has('2021 Toyota Camry'));
+  await tap('Delete'); await tap('Yes, delete');
+  await until('empty list', () => has('No cars yet'));
+  const restore = async (content) => {
+    await page('#/cars'); await page('#/money');
+    const box = new phone.contentWindow.DataTransfer();
+    box.items.add(new phone.contentWindow.File([content], 'b.json', { type: 'application/json' }));
+    const input = doc().querySelector('input[type=file]');
+    input.files = box.files; input.dispatchEvent(new Event('change')); await wait(300);
+  };
+  await restore('{"hello":1}');
+  check('wrong file is refused', doc().getElementById('toast').textContent, 'This is not a good backup file');
+  await restore(saved);
+  check('restore asks first', doc().querySelector('dialog p').innerText.startsWith('Cars in this backup: 1'));
+  await tap('Yes, restore'); await wait(200);
+  check('restored exactly', JSON.parse(saved).cars, await new Promise((r) => {
+    const q = indexedDB.open('car-profit-test');
+    q.onsuccess = () => { const g = q.result.transaction('cars').objectStore('cars').getAll(); g.onsuccess = () => { q.result.close(); r(g.result); }; };
+  }));
+  await page('#/car/' + carId);
+  await tap('Go back one step');
+  await tap('Yes, go back');
+  check('sale undone', has('For sale') && !doc().querySelector('.profit'));
+
+  await page('#/cars'); await tap('العربية');
+  check('Arabic is right to left', doc().documentElement.dir, 'rtl');
+  for (const p of ['cars', 'find', 'new', 'car/' + carId, 'parts/' + carId, 'sell/' + carId, 'cost/' + carId, 'won/' + carId, 'prices/' + carId, 'contacts', 'contact', 'money']) { await page('#/' + p); fits('Arabic ' + p); }
+} catch (err) {
+  check('finished: ' + err.message, false);
+  console.error(err);
+}
+if (oldLang) localStorage.setItem('lang', oldLang); else localStorage.removeItem('lang');
+total.textContent = bad ? `${bad} of ${all} FAILED` : `All ${all} passed`;
+</script>

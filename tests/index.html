@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>Car Profit tests</title>
+<h1 id="total">Running…</h1><ul id="list"></ul>
+<script type="module">
+import { readShared, sameCar, iaaiSearch, cleanLink, ebayLink, callLink, whatsappLink } from '../js/link.js';
+import { missingWords } from '../js/i18n.js';
+import { readMoney, showMoney, bids, totalSpent, profit, summary, breakEven, repairSpent, daysOwned } from '../js/money.js';
+import { markWon, markSold, stepBack, saveCost, removeCost, removePart, partCost } from '../js/steps.js';
+import { readBackup, backupDue } from '../js/backup.js';
+let bad = 0, all = 0;
+function check(what, got, want) {
+  const text = (v) => JSON.stringify(v, (k, x) => (Number.isNaN(x) ? 'NaN' : x));
+  const ok = text(got) === text(want);
+  all++; if (!ok) bad++;
+  const li = document.createElement('li');
+  li.textContent = `${ok ? 'PASS' : 'FAIL'}: ${what}` + (ok ? '' : ` (got ${JSON.stringify(got)}, want ${JSON.stringify(want)})`);
+  list.append(li);
+}
+check('full link kept', cleanLink('https://www.iaai.com/VehicleDetail/123~US'), 'https://www.iaai.com/VehicleDetail/123~US');
+check('link without https', cleanLink('www.iaai.com/x'), 'https://www.iaai.com/x');
+check('link inside shared text', cleanLink('Look https://www.iaai.com/x now'), 'https://www.iaai.com/x');
+check('script link refused', cleanLink('javascript:alert(1)'), '');
+check('plain words refused', cleanLink('hello there'), '');
+check('empty', cleanLink(''), '');
+check('every word is in both languages', missingWords(), []);
+for (const [typed, want] of [['12000', 12000], ['12,000', 12000], ['$12,000', 12000], ['12.000', 12000], ['1,234,567', 1234567],
+  ['١٢٠٠٠', 12000], ['١٢٬٠٠٠', 12000], ['٤٥٫٩٩', 45.99], ['۱۲۰۰۰', 12000], ['45.99', 45.99], ['45,99', 45.99], ['1,234.50', 1234.5],
+  ['0', 0], ['', null], ['  ', null], ['45.', 45], ['abc', NaN], ['-500', NaN], ['1.2.3', NaN], ['12k', NaN]]) check(`he types "${typed}"`, readMoney(typed), want);
+check('show whole dollars', showMoney(12000), '$12,000');
+check('show cents', showMoney(45.5), '$45.50');
+check('show a loss', showMoney(-1200), '-$1,200');
+const p = { low: 12000, high: 14000, repair: 3000, auction: 900, transport: 600, selling: 500, profit: 2000 };
+check('safe 5,000 and highest 7,000', bids(p), { safe: 5000, highest: 7000, missing: [] });
+check('exactly zero', bids({ ...p, profit: 7000 }).safe, 0);
+check('below zero', bids({ ...p, repair: 9000 }), { safe: -1000, highest: 1000, missing: [] });
+check('nothing typed', bids({}), { safe: null, highest: null, missing: ['repair', 'auction', 'transport', 'selling', 'profit'] });
+check('only the lowest price', bids({ low: 5000 }).safe, 5000);
+check('typed 0 is not missing', bids({ ...p, transport: 0 }).missing, []);
+check('empty transport counts 0 and is listed', bids({ ...p, transport: null }), { safe: 5600, highest: 7600, missing: ['transport'] });
+check('unreadable cost hides both bids', bids({ ...p, repair: NaN }), { safe: null, highest: null, missing: [] });
+check('cents stay exact', bids({ low: 100.3, repair: 0.1, profit: 0.2 }).safe, 100);
+const won = markWon({ status: 'watching', price: p, costs: [{ id: 'x', type: 'parts', amount: 50 }] }, 5000, 950, 600);
+check('won: label', won.status, 'won');
+check('won: total is paid + fees + transport + other costs', totalSpent(won), 6600);
+check('won: his price guess is not changed', won.price, p);
+check('won twice does not add fees twice', totalSpent(markWon(won, 5100, 900, null)), 6050);
+check('fixing the price keeps the label', markWon({ ...won, status: 'fixing' }, 1, 1, 1).status, 'fixing');
+const back = stepBack(won);
+check('back to watching removes paid, fees and transport only', [back.status, back.paid, back.costs.length], ['watching', null, 1]);
+check('back from fixing keeps the money', totalSpent(stepBack({ ...won, status: 'fixing' })), 6600);
+check('back from lost', stepBack({ status: 'lost' }).status, 'watching');
+const fixed = saveCost(saveCost(won, { id: 'a', type: 'labor', amount: 400 }), { id: 'part-1', type: 'parts', amount: 120 });
+check('total: 5000 + 950 + 600 + 50 + 400 + 120', totalSpent(fixed), 7120);
+check('editing a cost replaces it', totalSpent(saveCost(fixed, { id: 'a', type: 'labor', amount: 300 })), 7020);
+check('deleting a cost', totalSpent(removeCost(fixed, 'a')), 6720);
+check('a bought part', partCost(fixed, '1').amount, 120);
+check('deleting a part deletes its cost', totalSpent(removePart({ ...fixed, parts: [{ id: '1', key: 'door' }] }, '1')), 7000);
+const sold = markSold(fixed, 13500, 500, '2026-12-20');
+check('profit: 13500 - 500 - 7120', profit(sold), 5880);
+check('a loss', profit(markSold(fixed, 6000, 0, '2026-12-20')), -1120);
+check('not sold has no profit', profit(fixed), null);
+check('sold: his price guess is not changed', sold.price, p);
+check('back from sold keeps costs, removes sale', [stepBack(sold).status, stepBack(sold).sale, totalSpent(stepBack(sold))], ['forSale', null, 7120]);
+const m = summary([sold, markSold(fixed, 6000, 0, '2026-01-01'), markSold(fixed, 8120, 0, '2025-12-31'), fixed, { status: 'lost', price: p }, { status: 'watching', price: p }]);
+check('money: each year apart', m.years, { 2025: 1000, 2026: 4760 });
+check('money: only bought and unsold cars', [m.unsold.length, m.inCars], [1, 7120]);
+check('eBay link', ebayLink('2021 Toyota Camry', 'front bumper'), 'https://www.ebay.com/sch/i.html?_nkw=2021+Toyota+Camry+front+bumper&_sop=15');
+for (const [phone, want] of [['(555) 555-0100', 'https://wa.me/15555550100'], ['+1 555 555 0100', 'https://wa.me/15555550100'], ['1-555-555-0100', 'https://wa.me/15555550100'],
+  ['0790 000 0000', 'https://wa.me/9647900000000'], ['٠٧٩٠٠٠٠٠٠٠٠', 'https://wa.me/9647900000000'], ['00964 790 000 0000', 'https://wa.me/9647900000000'], ['5550100', ''], ['', '']]) check(`WhatsApp "${phone}"`, whatsappLink(phone), want);
+check('call link', callLink('(555) 555-0100'), 'tel:5555550100');
+const car = { ...sold, id: 'c', name: 'Camry', link: '', photo: '', created: 1 };
+const file = (extra) => JSON.stringify({ app: 'car-profit', version: 1, cars: [car], contacts: [], ...extra });
+check('good backup', readBackup(file())?.cars, [car]);
+check('other file refused', readBackup('{"a":1}'), null);
+check('broken file refused', readBackup(file().slice(0, 80)), null);
+check('bad car refused', readBackup(file({ cars: [{ ...car, paid: 'x' }] })), null);
+check('bad photo refused', readBackup(file({ cars: [{ ...car, photo: 'https://x.y/z' }] })), null);
+const day = 864e5;
+check('no reminder with no cars', backupDue([], 0, 99 * day), false);
+check('reminder a week after the first car', [backupDue([{ created: day }], 0, 7 * day), backupDue([{ created: day }], 0, 8 * day)], [false, true]);
+check('reminder a week after the last backup', [backupDue([{ created: 1 }], 10 * day, 16 * day), backupDue([{ created: 1 }], 10 * day, 17 * day)], [false, true]);
+check('do not sell below: 7120 + 500', breakEven({ ...fixed, price: p }), 7620);
+check('that price gives exactly zero profit', profit(markSold({ ...fixed, price: p }, 7620, 500, '2026-12-20')), 0);
+check('spent on repair: parts + labor', repairSpent(fixed), 570);
+check('days owned', [daysOwned({ bought: '2026-12-01' }, '2026-12-26'), daysOwned({ bought: '2026-02-27', sale: { date: '2026-03-02' } }, '2026-12-26'), daysOwned({}, '2026-12-26')], [25, 3, null]);
+check('shared text with a name', readShared('2025 FORD ESCAPE ST-LINE | IAA\nhttps://www.iaai.com/VehicleDetail/1~US'), { link: 'https://www.iaai.com/VehicleDetail/1~US', name: '2025 FORD ESCAPE ST-LINE' });
+check('shared link only', readShared('https://www.iaai.com/VehicleDetail/1~US'), { link: 'https://www.iaai.com/VehicleDetail/1~US', name: '' });
+check('same car, other ending', [sameCar('https://www.iaai.com/VehicleDetail/1~US?a=1', 'iaai.com/VehicleDetail/1~US'), sameCar('', ''), sameCar('iaai.com/a', 'iaai.com/b')], [true, false, false]);
+check('IAAI rental link', iaaiSearch('InventoryTypes', 'Rental Vehicles'), 'https://www.iaai.com/Search?queryFilterValue=Rental%20Vehicles&queryFilterGroup=InventoryTypes');
+check('old backup without settings still works', !!readBackup(file()), true);
+check('backup with his search words', readBackup(file({ settings: [{ id: 'wants', value: 'x' }] })).settings.length, 1);
+total.textContent = bad ? `${bad} of ${all} FAILED` : `All ${all} passed`;
+</script>
